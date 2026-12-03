@@ -35,6 +35,7 @@ Akashi勤怠実績チェック自動化システム (Google Apps Script)
 システムと外部サービスとの連携を以下の図に示します。
 
 ```mermaid
+graph TD
  A["GASスクリプト"] -->|"0. イベント日取得"| E[("外部スプレッドシート<br/>(EVENT_SHEET_URL)")]
  A -->|"1. ログインリクエスト"| B["AKASHIサーバー"]
  B -->|"2. 認証CookieとCSRFトークン"| A
