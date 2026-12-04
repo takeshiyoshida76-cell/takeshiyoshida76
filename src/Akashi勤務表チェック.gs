@@ -4,8 +4,10 @@
  * 【概要】
  * - AKASHIの管理者ページから従業員の月次勤務データを取得し、勤怠ルール違反をチェック。
  * - Google Chatに指摘事項を通知。
- * - フレックス/ノーマル労働制対応、未来日スキップ、理由抽出強化。
- * - 現在の勤怠期間と、その1つ前の勤怠期間をチェック。
+ * - AKASHIの20日締め勤怠期間を対象にチェック。
+ * - 毎月1日～21日、28日～末日は現在期間のみチェック。
+ * - 毎月22日～27日は修正猶予期間として前期間もチェック。
+ * - 実行当日および未来日の勤怠はチェック対象外。
  * - 1日に複数の指摘がある場合は、すべて通知。
  * 
  * 【使用方法】
@@ -425,9 +427,16 @@ function fetchAttendanceRecords(cookieMap, empId, yearMonth, csrfToken) {
 }
 
 /**
- * 対象年月取得 (22日以降で翌月)
- * AKASHIは20日締め。
- * @return {string} yyyyMM
+ * 現在のチェック対象となるAKASHI勤怠期間の年月を取得する。
+ *
+ * AKASHIは毎月20日締め。
+ * yyyyMMは暦月ではなく、勤怠期間を表す。
+ *
+ * 実行日による切り替え：
+ *   1日～21日  → 当月のyyyyMM
+ *   22日～末日 → 翌月のyyyyMM
+ *
+ * @return {string} AKASHI勤怠期間のyyyyMM
  */
 function getTargetYearMonth() {
   const { date: nowJST } = getCurrentJSTAndDateString();
@@ -1010,17 +1019,31 @@ function main() {
 }
 
 /**
- * 月次勤怠チェック & Chat通知
+ * 勤怠実績チェックおよびGoogle Chat通知を行う。
  *
+ * 【処理概要】
+ * 1. ログイン済みCookieを受け取る。
+ * 2. 実行日に応じてチェック対象の勤怠期間を決定する。
+ * 3. 対象従業員ごとに勤怠データを取得する。
+ * 4. 各日の勤怠情報をcheckAttendanceDay()でチェックする。
+ * 5. 検出した指摘事項をGoogle Chatに通知する。
+ *
+ * @param {string} sessionCookie ログイン済みCookie文字列
+ * @return {void}
  */
 function checkMonthlyAttendance(sessionCookie) {
   const currentYearMonth = getTargetYearMonth();
   const previousYearMonth = getPreviousYearMonth(currentYearMonth);
-  const targetYearMonths = [previousYearMonth, currentYearMonth];
+  const { dateStr: todayStr } = getCurrentJSTAndDateString();
+  const dayOfMonth = parseInt(todayStr.substring(6, 8), 10);
+  // 22日～27日は、修正猶予を考慮して前期間もチェックする
+  const targetYearMonths =
+    dayOfMonth >= 22 && dayOfMonth <= 27
+      ? [previousYearMonth, currentYearMonth]
+      : [currentYearMonth];
   let cookieMap = cookieStringToMap(sessionCookie);
   const errorsByEmployee = {};
   let totalErrors = 0;
-  const { dateStr: todayStr } = getCurrentJSTAndDateString();
 
   // 特定日マスタの取得
   const specialDays = getSpecialDaysMaster();
@@ -1028,7 +1051,7 @@ function checkMonthlyAttendance(sessionCookie) {
   let res = fetchPageHTML(cookieMap, MANAGER_URL);
   if (!res || !res.html || res.html.includes('ログイン')) {
     sendToGoogleChat(
-      `【勤怠チェック失敗】対象月: ${previousYearMonth}, ${currentYearMonth} マネージャーページ取得失敗`,
+      `【勤怠チェック失敗】対象月: ${targetYearMonths.join('-')} マネージャーページ取得失敗`,
       false
     );
     return;
@@ -1101,7 +1124,7 @@ function checkMonthlyAttendance(sessionCookie) {
   if (totalErrors > 0) {
 
     message =
-      `【勤怠指摘事項_${previousYearMonth}-${currentYearMonth}】 ${totalErrors}件\n`;
+      `【勤怠指摘事項_${targetYearMonths.join('-')}】 ${totalErrors}件\n`;
 
     for (
       const [name, empErrors]
@@ -1132,7 +1155,7 @@ function checkMonthlyAttendance(sessionCookie) {
   } else {
 
     message =
-      `【勤怠チェック完了】対象月: ${previousYearMonth}, ${currentYearMonth}\n` +
+      `【勤怠チェック完了】対象月: ${targetYearMonths.join('-')}\n` +
       `指摘事項なし（0件）です。全て問題ありませんでした。`;
 
     sendToGoogleChat(
