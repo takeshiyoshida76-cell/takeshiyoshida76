@@ -373,14 +373,22 @@ function checkReason(str) {
 }
 
 /**
- * 理由キーワードチェック
- * @param {string} str
- * @param {string} keyword
+ * チェック対象に対応する理由が記載されているか判定
+ *
+ * 対象ワードと理由を表すワードのAND条件。
+ * 理由欄全体を検索する。
+ *
+ * @param {string} reason 理由欄
+ * @param {string} targetKeyword 対象ワード
  * @return {boolean}
  */
-function checkReason2(str, keywords) {
-  if (!str) return false;
-  return keywords.some(k => str.includes(k));
+function checkSpecificReason(reason, targetKeyword) {
+  if (!reason) return false;
+
+  return (
+    reason.includes(targetKeyword) &&
+    checkReason(reason)
+  );
 }
 
 /**
@@ -655,15 +663,15 @@ function parseRecordsFromJs(jsText, pageHtml, empId) {
 /**
  * 1日分の勤怠情報をチェックする
  *
- * AKASHIへの通信、Cookie更新、CSRFトークン取得は行わない。
- *
  * @param {Object} day 1日分の勤怠情報
  * @param {string} formatType flex または normal
  * @param {Object} specialDays 特定日マスタ
  * @return {Array<string>} 指摘メッセージ一覧
  */
 function checkAttendanceDay(day, formatType, specialDays) {
+
   const errorMessages = [];
+
   const addError = message => {
     if (!errorMessages.includes(message)) {
       errorMessages.push(message);
@@ -687,6 +695,18 @@ function checkAttendanceDay(day, formatType, specialDays) {
     );
   }
 
+  // 理由の判定
+  const hasClockReason =
+    checkSpecificReason(reason, '打刻');
+  const hasLateReason =
+    checkSpecificReason(reason, '遅刻');
+  const hasEarlyReason =
+    checkSpecificReason(reason, '早退');
+  const hasOvertimeReason =
+    checkSpecificReason(reason, '残業');
+  const hasOvertimeInstruction =
+    reason.includes('指示');
+
   // 特定日イベント
   if (
     specialDays[dateStr] &&
@@ -708,69 +728,101 @@ function checkAttendanceDay(day, formatType, specialDays) {
 
   // 打刻忘れ
   if (
-    (!isTime(day.clockIn) && isTime(day.actualIn)) ||
-    (!isTime(day.clockOut) && isTime(day.actualOut))
+    (
+      (!isTime(day.clockIn) && isTime(day.actualIn)) ||
+      (!isTime(day.clockOut) && isTime(day.actualOut))
+    ) &&
+    !hasClockReason
   ) {
     addError(
-      '打刻忘れがあります（理由が記載されていても要確認）'
+      '打刻忘れがありますが、打刻理由が記載されていません'
     );
   }
 
-  // 出勤打刻と実績の30分以上乖離
+  // 出勤打刻と実績の乖離
   if (
     isTime(day.clockIn) &&
-    isTime(day.actualIn) &&
-    Math.abs(
-      timeToMinutes(day.clockIn) -
-      timeToMinutes(day.actualIn)
-    ) >= 30 &&
-    !checkReason2(reason, ['打刻遅れ'])
+    isTime(day.actualIn)
   ) {
-    addError(
-      '出勤打刻と実績が30分以上乖離しています（理由が記載されていても要確認）'
-    );
+    const diff =
+      timeToMinutes(day.clockIn) -
+      timeToMinutes(day.actualIn);
+    if (!hasClockReason) {
+      if (diff > 0) {
+        addError(
+          `出勤打刻が実績より${diff}分遅れていますが、打刻理由が記載されていません`
+        );
+      } else if (diff <= -30) {
+        addError(
+          '出勤打刻が実績より30分以上早くなっていますが、打刻理由が記載されていません'
+        );
+      }
+    }
   }
 
-  // 退勤打刻と実績の30分以上乖離
+  // 退勤打刻と実績の乖離
   if (
     isTime(day.clockOut) &&
-    isTime(day.actualOut) &&
-    Math.abs(
-      timeToMinutes(day.clockOut) -
-      timeToMinutes(day.actualOut)
-    ) >= 30 &&
-    !checkReason2(reason, ['打刻遅れ'])
+    isTime(day.actualOut)
   ) {
-    addError(
-      '退勤打刻と実績が30分以上乖離しています（理由が記載されていても要確認）'
-    );
+    const diff =
+      timeToMinutes(day.clockOut) -
+      timeToMinutes(day.actualOut);
+
+    if (!hasClockReason) {
+      if (diff < 0) {
+        addError(
+          `退勤打刻が実績より${Math.abs(diff)}分早くなっていますが、打刻理由が記載されていません`
+        );
+      } else if (diff >= 30) {
+        addError(
+          '退勤打刻が実績より30分以上遅くなっていますが、打刻理由が記載されていません'
+        );
+      }
+    }
   }
 
-  // 遅刻・早退
+  // 遅刻・早退の理由チェック
   if (
     day.status.includes('遅刻') &&
-    !checkReason(reason)
+    !hasLateReason
   ) {
     addError(
-      '勤務状況に遅刻があるが理由が記載されていない可能性あり'
+      '勤務状況に遅刻がありますが、遅刻理由が記載されていない可能性があります'
     );
   }
   if (
     day.status.includes('早退') &&
-    !checkReason(reason)
+    !hasEarlyReason
   ) {
     addError(
-      '早退しているが理由欄に早退理由が記載されていない可能性あり'
+      '勤務状況に早退がありますが、早退理由が記載されていない可能性があります'
     );
   }
+
+  // 遅刻・早退と予定・実績の整合性チェック
+  // 遅刻なのに実績が予定以前
   if (
     day.status.includes('遅刻') &&
-    isTime(day.lateTime) &&
-    timeToMinutes(day.lateTime) > 0 &&
-    !checkReason(reason)
+    isTime(day.plannedIn) &&
+    isTime(day.actualIn) &&
+    timeToMinutes(day.actualIn) <=
+    timeToMinutes(day.plannedIn)
   ) {
     addError(
-      '遅刻しているが理由欄に遅刻理由が記載されていない可能性あり'
+      '勤務状況が遅刻ですが、出勤実績が予定時刻以前となっています。勤務状況または実績を確認してください'
+    );
+  }
+  // 早退なのに実績が予定以降
+  if (
+    day.status.includes('早退') &&
+    isTime(day.plannedOut) &&
+    isTime(day.actualOut) &&
+    timeToMinutes(day.actualOut) >=
+    timeToMinutes(day.plannedOut)
+  ) {
+    addError(
+      '勤務状況が早退ですが、退勤実績が予定時刻以降となっています。勤務状況または実績を確認してください'
     );
   }
 
@@ -787,7 +839,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
       breakMin > 30
     ) {
       addError(
-        '休憩時間が遅刻時間として換算されている可能性あり'
+        '休憩時間が遅刻時間として換算されている可能性があります'
       );
     }
   }
@@ -800,13 +852,12 @@ function checkAttendanceDay(day, formatType, specialDays) {
   ) {
     const breakMin = timeToMinutes(day.breakTime);
     const lateMin = timeToMinutes(day.lateTime);
-
     if (
       lateMin >= 240 &&
       breakMin > 30
     ) {
       addError(
-        '休憩時間が早退時間として換算されている可能性あり'
+        '休憩時間が早退時間として換算されている可能性があります'
       );
     }
   }
@@ -816,11 +867,11 @@ function checkAttendanceDay(day, formatType, specialDays) {
     isTime(day.clockOut) &&
     isTime(day.plannedOut) &&
     timeToMinutes(day.clockOut) <
-      timeToMinutes(day.plannedOut) &&
-    !checkReason(reason)
+    timeToMinutes(day.plannedOut) &&
+    !hasEarlyReason
   ) {
     addError(
-      '退勤予定前に打刻されているが理由が記載されていない可能性あり'
+      '退勤予定前に打刻されていますが、早退理由が記載されていない可能性があります'
     );
   }
 
@@ -833,7 +884,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     )
   ) {
     addError(
-      '理由欄に在宅勤務とあるが勤務状況に未記載、出社していなければ勤務状況を更新すること'
+      '理由欄に在宅勤務とあるが勤務状況に未記載です、出社していなければ勤務状況を更新してください'
     );
   }
   if (
@@ -843,7 +894,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     )
   ) {
     addError(
-      '勤務状況が在宅勤務とあるが理由欄に出社がある'
+      '勤務状況が在宅勤務とありますが理由欄に出社があるので確認してください'
     );
   }
 
@@ -854,6 +905,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
   ) {
     let totalMin = timeToMinutes(day.totalTime);
     const breakMin = timeToMinutes(day.breakTime);
+
     if (day.status.includes('午前半年休')) {
       totalMin -= 180;
     } else if (day.status.includes('午後半年休')) {
@@ -861,23 +913,19 @@ function checkAttendanceDay(day, formatType, specialDays) {
     } else if (day.status.match(/年休|記念日休暇/)) {
       totalMin -= 450;
     }
-    /*
-     * 8時間超の場合は、より厳しい「1時間未満」だけを出す。
-     * 配列化によって6時間超・8時間超の両方が出ることを防ぐ。
-     */
     if (
       totalMin > 480 &&
       breakMin < 60
     ) {
       addError(
-        '実働8時間超で休憩1時間未満'
+        '実働8時間超なのに休憩1時間未満です'
       );
     } else if (
       totalMin > 360 &&
       breakMin < 45
     ) {
       addError(
-        '実働6時間超で休憩45分未満'
+        '実働6時間超なのに休憩45分未満です'
       );
     }
   }
@@ -886,12 +934,13 @@ function checkAttendanceDay(day, formatType, specialDays) {
   if (day.status.includes('電車遅延')) {
     if (day.clockIn === day.plannedIn) {
       addError(
-        '電車遅延理由があるが実績出勤時間が予定と同一となっている'
+        '電車遅延理由があるが実績出勤時間が予定と同一となっています'
       );
     }
+
     if (day.status.includes('遅刻')) {
       addError(
-        '電車遅延にも関わらず勤務状況に遅刻が含まれている'
+        '電車遅延にも関わらず勤務状況に遅刻が含まれています'
       );
     }
   }
@@ -901,10 +950,11 @@ function checkAttendanceDay(day, formatType, specialDays) {
     isTime(overtime) &&
     timeToMinutes(overtime) > 0 &&
     (
-      !checkReason(reason) ||
-      !reason.includes('指示')
+      !hasOvertimeReason ||
+      !hasOvertimeInstruction
     )
   ) {
+    // フレックスの1時間以内は除外
     if (
       !(
         formatType === 'flex' &&
@@ -912,7 +962,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
       )
     ) {
       addError(
-        '残業があるが理由または指示者が記載されていない'
+        '残業がありますが、残業理由または指示者が記載されていません'
       );
     }
   }
@@ -927,10 +977,9 @@ function checkAttendanceDay(day, formatType, specialDays) {
     timeToMinutes(overtime) > 0
   ) {
     addError(
-      '半日休暇にもかかわらず残業が入力されている'
+      '半日休暇にもかかわらず残業が入力されています'
     );
   }
-
   if (
     (
       day.status.includes('午前半年休') ||
@@ -940,7 +989,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     timeToMinutes(day.breakTime) >= 45
   ) {
     addError(
-      '半日休暇にもかかわらず勤務時間外の不要な休憩時間が入力されている可能性あり'
+      '半日休暇にもかかわらず勤務時間外の不要な休憩時間が入力されている可能性があります'
     );
   }
 
@@ -953,7 +1002,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     )
   ) {
     addError(
-      '振替出勤にもかかわらず、休出理由または指示者が記載されていない'
+      '振替出勤にもかかわらず、休出理由または指示者が記載されていません'
     );
   }
 
@@ -965,7 +1014,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     )
   ) {
     addError(
-      '振替休日にもかかわらず、振替元の日付が記載されていない'
+      '振替休日にもかかわらず、振替元の日付が記載されていません'
     );
   }
 
@@ -978,7 +1027,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     )
   ) {
     addError(
-      '休日出勤にもかかわらず、休出理由または指示者が記載されていない'
+      '休日出勤にもかかわらず、休出理由または指示者が記載されていません'
     );
   }
 
@@ -988,7 +1037,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     !reason.includes('代休')
   ) {
     addError(
-      '代休にもかかわらず、代休元の日付が記載されていない'
+      '代休にもかかわらず、代休元の日付が記載されていません'
     );
   }
 
@@ -999,7 +1048,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     day.status.includes('在宅勤務')
   ) {
     addError(
-      '有休と在宅勤務が同時に記載されている'
+      '有休と在宅勤務が同時に記載されています'
     );
   }
 
