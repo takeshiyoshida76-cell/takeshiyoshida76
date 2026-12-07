@@ -868,6 +868,7 @@ function checkAttendanceDay(day, formatType, specialDays) {
     isTime(day.plannedOut) &&
     timeToMinutes(day.clockOut) <
     timeToMinutes(day.plannedOut) &&
+    !day.status.includes('午後半年休') &&
     !hasEarlyReason
   ) {
     addError(
@@ -1052,6 +1053,18 @@ function checkAttendanceDay(day, formatType, specialDays) {
     );
   }
 
+  // 年休・半日休暇の理由チェック
+  if (
+    (
+      day.status.includes('年休') ||
+      day.status.includes('記念日休暇')
+    ) &&
+    !reason.trim()
+  ) {
+    addError(
+      '休暇を取得していますが、理由欄が空欄です'
+    );
+  }
   return errorMessages;
 }
 
@@ -1061,7 +1074,12 @@ function checkAttendanceDay(day, formatType, specialDays) {
 function main() {
   const sessionCookie = loginToAkashiWithRetry();
   if (!sessionCookie) {
-    sendToGoogleChat(`【勤怠チェック失敗】対象月: ${getTargetYearMonth()} ログイン失敗`, false);
+    Logger.log('エラー: AKASHIログイン失敗');
+    sendToGoogleChat(
+      `【勤怠チェック失敗】対象月: ${getTargetYearMonth()} ログイン失敗`,
+      false
+    );
+    Logger.log('Google Chat通知完了');
     return;
   }
   checkMonthlyAttendance(sessionCookie);
@@ -1069,13 +1087,6 @@ function main() {
 
 /**
  * 勤怠実績チェックおよびGoogle Chat通知を行う。
- *
- * 【処理概要】
- * 1. ログイン済みCookieを受け取る。
- * 2. 実行日に応じてチェック対象の勤怠期間を決定する。
- * 3. 対象従業員ごとに勤怠データを取得する。
- * 4. 各日の勤怠情報をcheckAttendanceDay()でチェックする。
- * 5. 検出した指摘事項をGoogle Chatに通知する。
  *
  * @param {string} sessionCookie ログイン済みCookie文字列
  * @return {void}
@@ -1085,7 +1096,7 @@ function checkMonthlyAttendance(sessionCookie) {
   const previousYearMonth = getPreviousYearMonth(currentYearMonth);
   const { dateStr: todayStr } = getCurrentJSTAndDateString();
   const dayOfMonth = parseInt(todayStr.substring(6, 8), 10);
-  // 22日～27日は、修正猶予を考慮して前期間もチェックする
+  // 22日～27日は前期間もチェック
   const targetYearMonths =
     dayOfMonth >= 22 && dayOfMonth <= 27
       ? [previousYearMonth, currentYearMonth]
@@ -1093,63 +1104,116 @@ function checkMonthlyAttendance(sessionCookie) {
   let cookieMap = cookieStringToMap(sessionCookie);
   const errorsByEmployee = {};
   let totalErrors = 0;
+  Logger.log(
+    `勤怠チェック開始: 対象期間=${targetYearMonths.join(',')}, ` +
+    `対象従業員数=${TARGET_EMPLOYEE_IDS.length}`
+  );
 
   // 特定日マスタの取得
   const specialDays = getSpecialDaysMaster();
 
+  // マネージャーページ取得
+  Logger.log(`ページ取得開始: URL=${MANAGER_URL}`);
   let res = fetchPageHTML(cookieMap, MANAGER_URL);
-  if (!res || !res.html || res.html.includes('ログイン')) {
+  const managerHtmlLength =
+    res && res.html ? res.html.length : 0;
+  const managerLoginPage =
+    res && res.html
+      ? res.html.includes('<title>AKASHI - ログイン</title>')
+      : false;
+  if (!res || !res.html || managerLoginPage) {
+    Logger.log(
+      `エラー: ページ取得失敗: URL=${MANAGER_URL}, ` +
+      `htmlLength=${managerHtmlLength}, ` +
+      `loginPage=${managerLoginPage}`
+    );
     sendToGoogleChat(
       `【勤怠チェック失敗】対象月: ${targetYearMonths.join('-')} マネージャーページ取得失敗`,
       false
     );
+    Logger.log('Google Chat通知完了');
     return;
   }
-
   cookieMap = res.cookieMap;
 
-  // 元コードと同じく、従業員を外側のループにする。
+  // 従業員別チェック
   TARGET_EMPLOYEE_IDS.forEach(empId => {
-    // 従業員ごとに、前期間→現在期間の順で取得する。
     targetYearMonths.forEach(yearMonth => {
-      Logger.log(`勤怠チェック開始: empId=${empId}, yearMonth=${yearMonth}`);
-      const pageUrl = `https://atnd.ak4.jp/ja/manager/attendance/${empId}/${yearMonth}`;
-
-      // 接続、Cookie更新、CSRF取得、XHR取得は従来の関数をそのまま使用する。
+      const pageUrl =
+        `https://atnd.ak4.jp/ja/manager/attendance/${empId}/${yearMonth}`;
+      // ページ取得開始
+      Logger.log(`ページ取得開始: URL=${pageUrl}`);
       res = fetchPageHTML(cookieMap, pageUrl);
-      if (!res || !res.html || res.html.includes('ログイン')) {
-        Logger.log(`勤怠ページ取得失敗: empId=${empId}, yearMonth=${yearMonth}`);
+      const htmlLength =
+        res && res.html ? res.html.length : 0;
+      const loginPage =
+        res && res.html
+          ? res.html.includes('<title>AKASHI - ログイン</title>')
+          : false;
+      if (!res || !res.html || loginPage) {
+        Logger.log(
+          `エラー: ページ取得失敗: URL=${pageUrl}, ` +
+          `htmlLength=${htmlLength}, ` +
+          `loginPage=${loginPage}`
+        );
         return;
       }
       cookieMap = res.cookieMap;
 
+      // CSRFトークン取得
       const csrfToken = extractCsrfToken(res.html);
       if (!csrfToken) {
-        Logger.log(`CSRFトークン取得失敗: empId=${empId}, yearMonth=${yearMonth}`);
+        Logger.log(
+          `エラー: CSRFトークン取得失敗: URL=${pageUrl}`
+        );
         return;
       }
+      Logger.log(`CSRFトークン取得成功: URL=${pageUrl}`);
 
-      const jsText = fetchAttendanceRecords(cookieMap, empId, yearMonth, csrfToken);
+      // 勤怠実績取得
+      const jsText = fetchAttendanceRecords(
+        cookieMap,
+        empId,
+        yearMonth,
+        csrfToken
+      );
       if (!jsText) {
-        Logger.log(`勤怠実績取得失敗: empId=${empId}, yearMonth=${yearMonth}`);
+        Logger.log(
+          `エラー: 勤怠実績取得失敗: URL=${pageUrl}`
+        );
         return;
       }
 
-      const employeeData = parseRecordsFromJs(jsText, res.html, empId);
-      if (!employeeData || employeeData.days.length === 0) return;
+      Logger.log(`勤怠実績取得成功: URL=${pageUrl}`);
 
+      // 勤怠データ解析
+      const employeeData = parseRecordsFromJs(
+        jsText,
+        res.html,
+        empId
+      );
+      if (!employeeData || employeeData.days.length === 0) {
+        Logger.log(
+          `エラー: 勤怠データ解析失敗: URL=${pageUrl}`
+        );
+        return;
+      }
       const employeeName = employeeData.name;
-      if (!errorsByEmployee[employeeName]) errorsByEmployee[employeeName] = [];
-
+      if (!errorsByEmployee[employeeName]) {
+        errorsByEmployee[employeeName] = [];
+      }
       employeeData.days.forEach(day => {
-        // 従来どおり、当日および未来日は除外する。
+        // 当日および未来日は除外
         if (day.dateStr >= todayStr) return;
-
-        const errorMessages = checkAttendanceDay(day, employeeData.formatType, specialDays);
+        const errorMessages = checkAttendanceDay(
+          day,
+          employeeData.formatType,
+          specialDays
+        );
         let reason = day.reason || '';
-        if (reason.startsWith('理由 ')) reason = reason.substring(3).trim();
-
-        // 同じ日の複数指摘をすべて登録する。
+        if (reason.startsWith('理由 ')) {
+          reason = reason.substring(3).trim();
+        }
         errorMessages.forEach(errorMessage => {
           errorsByEmployee[employeeName].push({
             dateStr: day.dateStr,
@@ -1167,26 +1231,16 @@ function checkMonthlyAttendance(sessionCookie) {
   // ============================================================
   // Google Chat通知
   // ============================================================
-
   let message = '';
-
   if (totalErrors > 0) {
-
     message =
       `【勤怠指摘事項_${targetYearMonths.join('-')}】 ${totalErrors}件\n`;
-
     for (
       const [name, empErrors]
       of Object.entries(errorsByEmployee)
     ) {
-
-      if (empErrors.length === 0) {
-        continue;
-      }
-
-      message +=
-        `\n対象者=${name} さん\n`;
-
+      if (empErrors.length === 0) continue;
+      message += `\n対象者=${name} さん\n`;
       empErrors.forEach(err => {
         message +=
           `日付=${err.dateStr}, ` +
@@ -1195,23 +1249,16 @@ function checkMonthlyAttendance(sessionCookie) {
           `理由欄=${err.reason}\n`;
       });
     }
-
-    sendToGoogleChat(
-      message,
-      true
-    );
-
+    sendToGoogleChat(message, true);
   } else {
-
     message =
       `【勤怠チェック完了】対象月: ${targetYearMonths.join('-')}\n` +
       `指摘事項なし（0件）です。全て問題ありませんでした。`;
-
-    sendToGoogleChat(
-      message,
-      false
-    );
+    sendToGoogleChat(message, false);
   }
+  Logger.log(
+    `Google Chat通知完了: 指摘件数=${totalErrors}`
+  );
 }
 
 function testJSTDate() {
