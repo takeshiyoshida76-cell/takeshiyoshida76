@@ -643,7 +643,7 @@ function parseRecordsFromJs(jsText, pageHtml, empId) {
     const totalTime = getCellText(6);
     const breakTime = getCellText(7);
     const nightTime = getCellText(8);
-    let overtime = formatType === 'normal' ? getCellText(9) : (isTime(totalTime) ? minutesToTime(timeToMinutes(totalTime) - 480) : '0:00');
+    let overtime = formatType === 'normal' ? getCellText(9) : (isTime(totalTime) ? minutesToTime(timeToMinutes(totalTime) - 450) : '0:00');
     const lateTime = getCellText(formatType === 'normal' ? 10 : 9);
 
     days.push({
@@ -686,14 +686,6 @@ function checkAttendanceDay(day, formatType, specialDays) {
   }
 
   let overtime = day.overtime;
-  if (
-    formatType === 'flex' &&
-    isTime(day.totalTime)
-  ) {
-    overtime = minutesToTime(
-      timeToMinutes(day.totalTime) - 480
-    );
-  }
 
   // 理由の判定
   const hasClockReason =
