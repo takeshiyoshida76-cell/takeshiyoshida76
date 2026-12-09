@@ -646,11 +646,20 @@ function parseRecordsFromJs(jsText, pageHtml, empId) {
     let overtime = formatType === 'normal' ? getCellText(9) : (isTime(totalTime) ? minutesToTime(timeToMinutes(totalTime) - 450) : '0:00');
     const lateTime = getCellText(formatType === 'normal' ? 10 : 9);
 
+    // 処理欄の申請状態を取得
+    const approvalStatusMatch = block.match(
+      /<span[^>]*class="[^"]*p-application-attendance__badge[^"]*"[^>]*>\s*([^<]*)<\/span>/
+    );
+    const approvalStatus = approvalStatusMatch
+      ? approvalStatusMatch[1].trim()
+      : '';
+
     days.push({
       dateStr, clockIn: clockTimes[0], clockOut: clockTimes[1],
       actualIn: actualTimes[0], actualOut: actualTimes[1],
       plannedIn: plannedTimes[0], plannedOut: plannedTimes[1],
-      status: statusCell, totalTime, breakTime, overtime, nightTime, lateTime, reason
+      status: statusCell, totalTime, breakTime, overtime, nightTime, lateTime, 
+      reason, approvalStatus
     });
   });
 
@@ -714,6 +723,57 @@ function checkAttendanceDay(day, formatType, specialDays) {
     if (!isOk) {
       addError(
         `「${keywords[0]}」の開催日ですが、不参加でしょうか`
+      );
+    }
+  }
+
+  // 実績未入力
+  if (
+    ![
+      '年休',
+      '記念日休暇',
+      '振替休日',
+      '代休',
+      '休日',
+      '休業',
+      '欠勤'
+    ].some(k => day.status.includes(k))
+  ) {
+    if (
+      isTime(day.plannedIn) &&
+      !isTime(day.actualIn)
+    ) {
+      addError(
+        '出勤予定がありますが、出勤実績が入力されていません'
+      );
+    }
+
+    if (
+      isTime(day.plannedOut) &&
+      !isTime(day.actualOut)
+    ) {
+      addError(
+        '退勤予定がありますが、退勤実績が入力されていません'
+      );
+    }
+  }
+
+  // 勤務予定未入力
+  if (
+    !day.status.trim() &&
+    (
+      isTime(day.clockIn) ||
+      isTime(day.clockOut) ||
+      isTime(day.actualIn) ||
+      isTime(day.actualOut)
+    )
+  ) {
+    if (
+      !isTime(day.plannedIn) ||
+      !isTime(day.plannedOut)
+    ) {
+      addError(
+        '打刻または勤務実績がありますが、勤務予定が入力されていません'
       );
     }
   }
@@ -925,12 +985,16 @@ function checkAttendanceDay(day, formatType, specialDays) {
 
   // 電車遅延
   if (day.status.includes('電車遅延')) {
-    if (day.clockIn === day.plannedIn) {
+
+    if (
+      isTime(day.actualIn) &&
+      isTime(day.plannedIn) &&
+      day.actualIn === day.plannedIn
+    ) {
       addError(
         '電車遅延理由があるが実績出勤時間が予定と同一となっています'
       );
     }
-
     if (day.status.includes('遅刻')) {
       addError(
         '電車遅延にも関わらず勤務状況に遅刻が含まれています'
@@ -960,6 +1024,19 @@ function checkAttendanceDay(day, formatType, specialDays) {
     }
   }
 
+  // 残業理由と退勤実績の矛盾
+  if (
+    hasOvertimeReason &&
+    isTime(day.actualOut) &&
+    isTime(day.plannedOut) &&
+    timeToMinutes(day.actualOut) <=
+    timeToMinutes(day.plannedOut)
+  ) {
+    addError(
+      '残業理由が記載されていますが、退勤実績が予定時刻以前となっています。退勤実績を確認してください'
+    );
+  }
+
   // 半日休暇
   if (
     (
@@ -983,6 +1060,28 @@ function checkAttendanceDay(day, formatType, specialDays) {
   ) {
     addError(
       '半日休暇にもかかわらず勤務時間外の不要な休憩時間が入力されている可能性があります'
+    );
+  }
+
+  // 半日休暇の遅刻・早退チェック
+  // 午前半休：13:00を過ぎて出勤
+  if (
+    day.status.includes('午前半年休') &&
+    isTime(day.actualIn) &&
+    timeToMinutes(day.actualIn) > 780
+  ) {
+    addError(
+      '午前半休ですが、出勤実績が13:00を過ぎています。遅刻の状況を確認してください'
+    );
+  }
+  // 午後半休：12:00より前に退勤
+  if (
+    day.status.includes('午後半年休') &&
+    isTime(day.actualOut) &&
+    timeToMinutes(day.actualOut) < 720
+  ) {
+    addError(
+      '午後半休ですが、退勤実績が12:00より前となっています。早退の状況を確認してください'
     );
   }
 
@@ -1212,7 +1311,8 @@ function checkMonthlyAttendance(sessionCookie) {
             yearMonth,
             errorMessage,
             status: day.status,
-            reason
+            reason,
+            approvalStatus: day.approvalStatus
           });
           totalErrors++;
         });
@@ -1239,6 +1339,10 @@ function checkMonthlyAttendance(sessionCookie) {
           `指摘=${err.errorMessage}, ` +
           `勤務状況=${err.status}, ` +
           `理由欄=${err.reason}\n`;
+        if (err.approvalStatus === '申請中') {
+          message +=
+            ' ※現在申請中のため、修正内容がまだ反映されていない可能性があります。\n';
+        }
       });
     }
     sendToGoogleChat(message, true);
