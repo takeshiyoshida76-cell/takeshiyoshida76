@@ -46,7 +46,7 @@
           05 WS-SECOND                     PIC 9(2).
        
        01 WS-OUT-LINE.
-          05 FILLER                        PIC X(22)
+          05 FILLER                        PIC X(33)
              VALUE "THIS PROGRAM IS WRITTEN IN COBOL.".
        
        01 WS-TIME-LINE.
