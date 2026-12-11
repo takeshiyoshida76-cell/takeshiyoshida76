@@ -31,6 +31,7 @@ class WriteTime {
             // Print an error message if an IOException occurs during file operations
             System.err.println("ERROR: An error occurred while writing to the file.")
             System.err.println("Exception details: ${e.message}")
+            System.exit(1)
         }
     }
 }
